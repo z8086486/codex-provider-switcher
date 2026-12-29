@@ -7,39 +7,42 @@ const { window: w, commands } = vscode;
 const { status, recent, probe } = require("./status");
 function activate(ctx) {
   const state = ctx.globalState;
-  const file = () => core.target(state.get("configFile"));
+  const original = core.target(
+    ctx.workspaceState.get("configFile") || state.get("configFile"),
+  );
+  const { windowConfig, claimWindow } = require("./window");
+  const binding = claimWindow(ctx.workspaceState, vscode.env.sessionId);
+  const win = windowConfig(
+    ctx.globalStorageUri.fsPath,
+    binding,
+    original,
+    process.env.CODEX_SQLITE_HOME,
+    vscode.workspace.workspaceFile?.toString() ||
+      vscode.workspace.workspaceFolders?.[0]?.uri.toString(),
+  );
+  let local;
+  try {
+    local = win.load(process.env);
+  } catch (e) {
+    win.disable();
+    w.showErrorMessage("창 전용 설정을 적용하지 못했습니다. " + e.message);
+  }
+  const file = () => (local ? win.file : original);
+  const pendingKey = "pending." + win.key;
   const bundled = path.join(__dirname, "provider.local.json");
   const profile = () => {
-    const v = state.get("profile") || JSON.parse(core.read(bundled) || "null");
+    const v =
+      local || state.get("profile") || JSON.parse(core.read(bundled) || "null");
     return v && core.validate(v);
   };
   const bar = w.createStatusBarItem(vscode.StatusBarAlignment.Left, 30);
   bar.command = "cps.switch";
   ctx.subscriptions.push(bar);
-  const ca = path.join(ctx.globalStorageUri.fsPath, "server.crt");
-  function trust(p) {
-    if (!p?.certificate) return;
-    const existing = process.env.CODEX_CA_CERTIFICATE;
-    if (existing && existing !== ca) {
-      if (
-        !core.read(existing).replaceAll("\r", "").includes(p.certificate.trim())
-      )
-        throw Error(
-          "기존 CODEX_CA_CERTIFICATE를 유지했습니다. 서버 인증서를 기존 PEM 묶음에 추가하세요.",
-        );
-      return;
-    }
-    fs.mkdirSync(path.dirname(ca), { recursive: true, mode: 0o700 });
-    if (core.read(ca) !== p.certificate)
-      fs.writeFileSync(ca, p.certificate, { mode: 0o600 });
-    process.env.CODEX_CA_CERTIFICATE = ca;
-  }
   let health = "미확인",
     signature,
     warning,
     version = 0;
-  const checkpointKey = () =>
-    "switch." + crypto.createHash("sha256").update(file()).digest("hex");
+  const checkpointKey = () => "switch." + win.key;
   const newChat = () => commands.executeCommand("chatgpt.newChat");
   const diagnose = async (p) => {
     const check = ++version;
@@ -79,7 +82,6 @@ function activate(ctx) {
             p.model === conf.model &&
             p.url === conf.model_providers?.[core.provider]?.base_url
           ) {
-            trust(p);
             void diagnose(p).catch((e) =>
               w.showWarningMessage("공급자 점검 실패 · " + e.message),
             );
@@ -88,8 +90,10 @@ function activate(ctx) {
       }
       const folders = vscode.workspace.workspaceFolders || [];
       const record =
-        folders.length === 1 ? recent(f, folders[0].uri.fsPath) : null;
+        folders.length === 1 ? recent(f, folders[0].uri.fsPath, win.sql) : null;
       const view = status(conf, record, checkpoint, health);
+      if (local && process.env.CODEX_HOME !== win.home)
+        throw Error("창 전용 설정 변경 감지");
       const reverted = last && last.sig !== sig && last.ts > Date.now() - 60000;
       const alert = reverted
         ? "전환 후 설정 변경 감지"
@@ -98,7 +102,11 @@ function activate(ctx) {
           : "";
       bar.text =
         (alert ? "$(warning) " : "$(arrow-swap) ") +
-        (reverted ? "Codex · " + alert : view.text.replaceAll("$", ""));
+        (reverted
+          ? "Codex · " + alert
+          : view.text
+              .replace("Codex 설정", "Codex · 현재 창")
+              .replaceAll("$", ""));
       bar.backgroundColor = alert
         ? new vscode.ThemeColor("statusBarItem.warningBackground")
         : undefined;
@@ -138,10 +146,11 @@ function activate(ctx) {
       if (e.focused) update();
     }),
   );
-  const pending = state.get("pending");
+  const pending = state.get(pendingKey);
   if (pending && pending.file === file()) {
-    void state.update("pending", undefined);
+    void state.update(pendingKey, undefined);
     if (Date.now() - pending.ts < 120000 && signature === pending.sig) {
+      void commands.executeCommand("chatgpt.openSidebar");
       void w
         .showInformationMessage(
           "기존 대화는 원래 공급자를 유지합니다. 대화 내용을 이어받아 선택한 모델로 분기할 수 있습니다.",
@@ -205,11 +214,12 @@ function activate(ctx) {
     )
       return;
     await core.catalog(p);
-    trust(p);
+
     await state.update("profile", p);
     return p;
   }
   cmd("import", async () => {
+    if (local) throw Error("기본 공급자로 돌아간 후 연결 파일을 등록하세요.");
     if (await configure())
       w.showInformationMessage(
         "등록했습니다. 하단 Codex 버튼에서 공급자를 선택하세요.",
@@ -264,16 +274,20 @@ function activate(ctx) {
       cursor = null,
       choice;
     do {
-      const page = await run((call) =>
-        call("thread/list", {
-          ...(scoped ? { cwd: folders } : {}),
-          currentAccountOnly: true,
-          modelProviders: [],
-          sourceKinds: ["vscode"],
-          sortKey: "updated_at",
-          limit: 100,
-          cursor,
-        }),
+      const page = await session(
+        exe,
+        path.dirname(original),
+        require("node:os").homedir(),
+        (call) =>
+          call("thread/list", {
+            ...(scoped ? { cwd: folders } : {}),
+            currentAccountOnly: true,
+            modelProviders: [],
+            sourceKinds: ["vscode"],
+            sortKey: "updated_at",
+            limit: 100,
+            cursor,
+          }),
       );
       const items = page.data.map((t) => ({
         label: (t.name || t.preview || "제목 없음")
@@ -363,8 +377,12 @@ function activate(ctx) {
             cancellable: true,
           },
           async (_, token) => {
-            const result = await run((call) =>
-              history(call, t.id, count, () => token.isCancellationRequested),
+            const result = await session(
+              exe,
+              path.dirname(original),
+              require("node:os").homedir(),
+              (call) =>
+                history(call, t.id, count, () => token.isCancellationRequested),
             );
             if (!token.isCancellationRequested) return result;
           },
@@ -416,7 +434,6 @@ function activate(ctx) {
           return;
       }
       if (p) {
-        trust(p);
         await probe(p);
       }
       if (file() !== f || core.read(f) !== raw)
@@ -455,6 +472,7 @@ function activate(ctx) {
     }
   });
   cmd("config", async () => {
+    if (local) throw Error("먼저 이 창에서 기본 설정으로 돌아가세요.");
     const opt = await w.showQuickPick(
       ["자동 경로 사용", "config.toml 직접 선택"],
       { title: file() },
@@ -464,7 +482,8 @@ function activate(ctx) {
     if (!f && opt !== "자동 경로 사용") return;
     if (f && path.basename(f) !== "config.toml")
       throw Error("config.toml 파일을 선택하세요.");
-    await state.update("configFile", f);
+    await ctx.workspaceState.update("configFile", f || core.target());
+    await commands.executeCommand("workbench.action.restartExtensionHost");
   });
   cmd("switch", async () => {
     if (!vscode.extensions.getExtension("openai.chatgpt"))
@@ -481,7 +500,7 @@ function activate(ctx) {
       );
     const f = file();
     const orig = core.read(f);
-    const active = core.parse(orig).model_provider === core.provider;
+    const active = !!local;
     let p;
     try {
       p = profile();
@@ -516,7 +535,7 @@ function activate(ctx) {
           key: "path",
         },
       ],
-      { title: "Codex 공급자 전환", placeHolder: f },
+      { title: "현재 창의 Codex 공급자 전환", placeHolder: f },
     );
     if (!option) return;
     if (option.key === "continue") return continueChat();
@@ -529,6 +548,10 @@ function activate(ctx) {
       running = false;
       return commands.executeCommand("cps.config");
     }
+    if (!active && (core.parse(orig).model_provider || "openai") !== "openai")
+      throw Error(
+        "공용 설정에 다른 공급자가 지정되어 있습니다. 기본 설정을 확인하세요.",
+      );
     if ((option.key === "gateway") === active) {
       w.showInformationMessage("이미 선택한 공급자입니다.");
       return;
@@ -543,58 +566,46 @@ function activate(ctx) {
       )
     )
       throw Error("열려 있는 config.toml을 먼저 저장하세요.");
-    const catalogFile = active
-      ? undefined
-      : path.join(
-          ctx.globalStorageUri.fsPath,
-          "catalog-" +
-            crypto
-              .createHash("sha256")
-              .update(p.url + p.model)
-              .digest("hex")
-              .slice(0, 16) +
-            ".json",
-        );
-    const output = core.change(orig, active ? null : p, catalogFile);
+
     const detail =
       (active
-        ? "이전에 사용한 OpenAI 설정을 복원합니다."
-        : p.url +
-          "\n새 대화 및 분기에서 보내는 대화 맥락과 포함된 파일 내용이 이 서버로 전달됩니다.") +
-      "\n\n" +
-      f +
-      "\n이 설정을 공유하는 다른 앱과 창에도 적용될 수 있습니다. 실행 중인 작업을 마친 뒤 전환하세요.";
+        ? "기본 Codex 설정으로 돌아갑니다."
+        : p.url + "\n새 대화와 이어받은 내용이 이 서버로 전달될 수 있습니다.") +
+      "\n이 창만 다시 로드합니다. 다른 창과 공용 설정 파일은 변경하지 않습니다. 진행 중인 작업을 먼저 마치세요.";
     if (
-      (await w.showWarningMessage(
-        (active ? "OpenAI" : p.name) + "로 전환할까요?",
+      !(await w.showWarningMessage(
+        (active ? "OpenAI" : p.name) + " · 현재 창만 전환할까요?",
         { modal: true, detail },
-        "전환 후 창 다시 로드",
-      )) !== "전환 후 창 다시 로드"
+        "현재 창 전환",
+      ))
     )
       return;
-    if (!active) {
+    if (active) win.disable();
+    else {
       const model = await core.catalog(p);
       await probe(p);
-      trust(p);
-      fs.mkdirSync(ctx.globalStorageUri.fsPath, { recursive: true });
-      fs.writeFileSync(catalogFile, JSON.stringify({ models: [model] }), {
-        mode: 0o600,
-      });
+      win.enable(p, model);
     }
-    const conf = core.parse(output);
+    const next = active ? original : win.file;
+    const conf = core.parse(core.read(next));
     const marker = {
-      file: f,
+      file: next,
       ts: Date.now(),
       sig: JSON.stringify([
-        f,
+        next,
         conf.model_provider,
         conf.model,
         conf.model_providers?.[core.provider]?.base_url,
       ]),
     };
-    core.commit(f, orig, output);
     await state.update(checkpointKey(), marker);
-    await state.update("pending", marker);
+    await state.update(pendingKey, marker);
+    await commands.executeCommand("workbench.action.closeAuxiliaryBar");
+    if (!active)
+      await ctx.workspaceState.update("nextWindow", {
+        from: binding,
+        at: Date.now(),
+      });
     await commands.executeCommand("workbench.action.reloadWindow");
   });
 }
