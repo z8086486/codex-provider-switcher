@@ -10,7 +10,10 @@ function recent(
   dbRoot = process.env.CODEX_SQLITE_HOME || path.dirname(file),
   windowHome,
 ) {
-  if (!cwd && !windowHome) return null;
+  if (!cwd && !windowHome)
+    return {
+      issue: "기본 공급자의 기록은 폴더 하나를 연 경우에만 표시합니다.",
+    };
   let db;
   try {
     const { DatabaseSync } = require("node:sqlite");
@@ -18,7 +21,7 @@ function recent(
       .readdirSync(dbRoot)
       .filter((x) => /^state_\d+\.sqlite$/.test(x))
       .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
-    if (!dbFile) return null;
+    if (!dbFile) return { issue: "로컬 Codex 기록 DB를 찾지 못했습니다." };
     db = new DatabaseSync(path.join(dbRoot, dbFile), { readOnly: true });
     // A fork may keep its original cwd. Its rollout belongs to the target window.
     let scope = "cwd=? AND model_provider<>?";
@@ -56,7 +59,10 @@ function recent(
         .get(...params) || null
     );
   } catch {
-    return null;
+    return {
+      issue:
+        "로컬 Codex 기록 DB를 읽지 못했습니다. VS Code 버전과 설정 경로를 확인하세요.",
+    };
   } finally {
     db?.close();
   }
@@ -67,46 +73,55 @@ function status(conf, record, checkpoint, health) {
   const model = conf.model;
   const name =
     id === "openai" ? "OpenAI" : conf.model_providers?.[id]?.name || id;
-  const label = name + " · " + (model || "기본 모델");
-  const details = ["설정  " + label];
-  const relevant = record && record.updated > checkpoint;
-  if (record) {
-    details.push(
-      (id === provider
-        ? "이 창의 최근 Codex 기록  "
-        : "이 폴더의 최근 기본 공급자 기록  ") +
-        record.provider +
-        " / " +
-        record.model +
-        " · " +
-        new Date(record.updated).toLocaleString(),
-    );
-    if (checkpoint)
-      details.push(
-        !relevant
-          ? "전환 전 기록"
-          : record.created >= checkpoint
-            ? "전환 후 새 대화"
-            : "전환 전에 만든 대화",
-      );
-  } else details.push("최근 VS Code 대화 기록을 확인하지 못했습니다.");
-  if (id === provider) details.push("서버 응답 점검  " + health);
+  const custom = id === provider;
+  const issue = record?.issue;
+  const relevant = !!record && !issue && record.updated > checkpoint;
   const mismatch =
-    relevant && (record.provider !== id || (model && record.model !== model));
-  const failure = id === provider && health === "실패";
+    relevant && (record.provider !== id || (!!model && record.model !== model));
+  const failure = custom && health === "실패";
   const warning = mismatch || failure;
-  const tag = mismatch
-    ? "최근 기록 불일치"
-    : failure
-      ? "연결 실패"
-      : !relevant
-        ? "사용 기록 대기"
-        : id === provider && health === "정상"
-          ? "연결 확인"
-          : checkpoint && record.created < checkpoint
-            ? "기존 대화 기록"
-            : "최근 기록 일치";
-  return { warning, tag, details, text: "Codex 설정 · " + name + " · " + tag };
+  const tag = failure
+    ? "연결 실패"
+    : issue
+      ? "기록 조회 불가"
+      : mismatch
+        ? "최근 기록 불일치"
+        : !relevant
+          ? "사용 기록 대기"
+          : custom && health === "정상"
+            ? "연결 확인"
+            : checkpoint && record.created < checkpoint
+              ? "기존 대화 기록"
+              : "최근 기록 일치";
+  const scope = custom ? "이 창" : "현재 폴더";
+  const usage = issue
+    ? "조회 불가"
+    : !relevant
+      ? "기록 대기"
+      : mismatch
+        ? "설정과 다름"
+        : "모델 일치";
+  const note =
+    issue ||
+    (!relevant
+      ? "전환 후 첫 응답이 기록되면 자동으로 갱신됩니다."
+      : record.model + " · " + new Date(record.updated).toLocaleString());
+  const details = ["공급자  " + name, "설정 모델  " + (model || "기본 모델")];
+  if (custom) details.push("서버 응답  " + health);
+  details.push(scope + " 최근 사용  " + usage, note);
+  return {
+    warning,
+    tag,
+    details,
+    text: "Codex 설정 · " + name + " · " + tag,
+    name,
+    model,
+    custom,
+    scope,
+    usage,
+    note,
+    health,
+  };
 }
 
 // Independent inference check; do not send any workspace, user or chat content.

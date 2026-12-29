@@ -58,6 +58,7 @@ function activate(ctx) {
       if (check === version) update();
     }
   };
+  let snapshot;
   function update() {
     try {
       const f = file(),
@@ -114,11 +115,8 @@ function activate(ctx) {
       bar.backgroundColor = alert
         ? new vscode.ThemeColor("statusBarItem.warningBackground")
         : undefined;
-      bar.tooltip = [
-        ...view.details,
-        "최근 기록은 열려 있는 탭과 다를 수 있습니다.",
-        f,
-      ].join("\n");
+      snapshot = view;
+      bar.tooltip = view.details.join("\n");
       if (alert && warning !== alert)
         void w
           .showWarningMessage(
@@ -136,7 +134,8 @@ function activate(ctx) {
       warning = alert;
     } catch {
       bar.text = "$(warning) Codex · 설정 확인 필요";
-      bar.tooltip = file();
+      snapshot = null;
+      bar.tooltip = "설정을 읽을 수 없습니다. 설정 경로를 확인하세요.";
     }
     bar.show();
   }
@@ -457,13 +456,63 @@ function activate(ctx) {
   }
   cmd("continue", continueChat);
   cmd("status", async () => {
-    update();
-    const action = await w.showInformationMessage(
-      "Codex 공급자 상태",
-      { modal: true, detail: bar.tooltip },
-      "기존 대화 이어가기",
-    );
-    if (action) await continueChat();
+    for (;;) {
+      update();
+      const v = snapshot;
+      if (!v) throw Error("설정을 읽을 수 없습니다. 설정 경로를 확인하세요.");
+      const rows = [
+        {
+          label: "$(server) " + v.name,
+          description: v.model || "기본 모델",
+          detail: v.custom ? "현재 창 전용 설정" : "기본 공급자 설정",
+          key: "info",
+        },
+        ...(v.custom
+          ? [
+              {
+                label: "$(pulse) 서버 응답",
+                description: v.health,
+                detail: "선택하면 테스트 요청으로 연결을 다시 확인합니다.",
+                key: "retry",
+              },
+            ]
+          : []),
+        {
+          label: "$(history) " + v.scope + " 최근 사용",
+          description: v.usage,
+          detail: v.note,
+          key: "info",
+        },
+        { kind: vscode.QuickPickItemKind.Separator, label: "작업" },
+        { label: "$(git-branch) 기존 대화 이어가기", key: "continue" },
+        { label: "$(add) 새 Codex 대화", key: "new" },
+        { label: "$(folder-opened) 설정 파일 위치 보기", key: "location" },
+      ];
+      const action = await w.showQuickPick(rows, {
+        title: "Codex 공급자 상태 · " + v.tag,
+        placeHolder: "최근 사용은 현재 탭과 다를 수 있습니다. Esc로 닫기",
+      });
+      if (!action) return;
+      if (action.key === "continue") return continueChat();
+      if (action.key === "new") return newChat();
+      if (action.key === "location")
+        return commands.executeCommand(
+          "revealFileInOS",
+          vscode.Uri.file(file()),
+        );
+      if (action.key === "retry") {
+        const p = profile();
+        if (!local || !p || p.model !== v.model)
+          throw Error("현재 창의 공급자 설정을 확인하세요.");
+        await w.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: "서버 응답 확인 중",
+          },
+          () => diagnose(p),
+        );
+      }
+    }
   });
   cmd("test", async () => {
     const p = profile() || (await configure());
@@ -534,12 +583,16 @@ function activate(ctx) {
         },
         { label: "$(add) 새 Codex 대화", key: "new" },
         {
-          label: "$(file) 설정 경로 확인 및 변경",
-          description: f,
+          label: active
+            ? "$(folder-opened) 설정 파일 위치 보기"
+            : "$(file) 설정 경로 확인 및 변경",
           key: "path",
         },
       ],
-      { title: "현재 창의 Codex 공급자 전환", placeHolder: f },
+      {
+        title: "현재 창의 Codex 공급자 전환",
+        placeHolder: "공급자 또는 작업 선택",
+      },
     );
     if (!option) return;
     if (option.key === "continue") return continueChat();
@@ -549,6 +602,8 @@ function activate(ctx) {
       return commands.executeCommand("cps.status");
     }
     if (option.key === "path") {
+      if (active)
+        return commands.executeCommand("revealFileInOS", vscode.Uri.file(f));
       running = false;
       return commands.executeCommand("cps.config");
     }

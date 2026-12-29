@@ -92,3 +92,15 @@ test("window isolates switcher-created summaries and regular chats even with ide
   assert.equal(status(cfg, latest("A"), 15, "정상").tag, "연결 확인");
   assert.equal(status(cfg, latest("A"), 15, "실패").tag, "연결 실패");
 });
+test("server health and local usage remain independent when history cannot be read", () => {
+  const view = status(cfg, { issue: "DB unavailable" }, 0, "정상");
+  assert.equal(view.tag, "기록 조회 불가");
+  assert.equal(view.health, "정상");
+  assert.equal(view.note, "DB unavailable");
+  assert.equal(view.scope, "이 창");
+  assert.equal(status(cfg, null, 0, "정상").usage, "기록 대기");
+  assert.equal(
+    status(cfg, { provider, model: p.model, updated: 22 }, 10, "정상").usage,
+    "모델 일치",
+  );
+});
