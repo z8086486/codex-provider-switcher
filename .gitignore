@@ -9,3 +9,4 @@ dist/
 *.local.json
 .env*
 .DS_Store
+*.vsix.sha256

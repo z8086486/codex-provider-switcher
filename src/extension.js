@@ -215,6 +215,15 @@ function activate(ctx) {
         "등록했습니다. 하단 Codex 버튼에서 공급자를 선택하세요.",
       );
   });
+  const previews = new Map();
+  ctx.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider("cps-preview", {
+      provideTextDocumentContent: (uri) => previews.get(uri.path) || "",
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.uri.scheme === "cps-preview") previews.delete(doc.uri.path);
+    }),
+  );
   async function continueChat() {
     const ext = vscode.extensions.getExtension("openai.chatgpt");
     if (!ext) throw Error("이 창에서 OpenAI Codex 확장을 활성화하세요.");
@@ -310,31 +319,113 @@ function activate(ctx) {
     )
       throw Error("원본 대화의 작업 폴더를 이 기기에서 찾을 수 없습니다.");
     let id = t.id;
-    if (t.modelProvider !== target) {
-      if (
-        !(await w.showWarningMessage(
-          label + "에서 대화를 이어갈까요?",
+    const modes = [
+      {
+        label: "핵심 맥락 요약",
+        description: "긴 대화에 추천 · 기기에서 주요 문장 발췌",
+        mode: "summary",
+      },
+      {
+        label: "최근 메시지만",
+        description: "질문·최종 답변 10 / 20 / 30개",
+        mode: "recent",
+      },
+      {
+        label: "전체 대화 복제",
+        description: "긴 대화는 자동 압축으로 지연될 수 있습니다.",
+        mode: "full",
+      },
+    ];
+    if (t.modelProvider === target)
+      modes.unshift({ label: "원본 그대로 열기", mode: "open" });
+    const selected = await w.showQuickPick(modes, {
+      title: label + " · 이어가기 방식",
+      placeHolder: choice.label,
+    });
+    if (!selected) return;
+    if (selected.mode !== "open") {
+      let handoff;
+      if (selected.mode !== "full") {
+        let count;
+        if (selected.mode === "recent") {
+          const size = await w.showQuickPick(
+            [10, 20, 30].map((n) => ({ label: "최근 " + n + "개", n })),
+            { title: "질문과 최종 답변을 각각 한 개로 계산합니다." },
+          );
+          if (!size) return;
+          count = size.n;
+        }
+        const { history, context } = require("./context");
+        const messages = await w.withProgress(
           {
-            modal: true,
-            detail:
-              choice.label +
-              "\n" +
-              (p?.url || "OpenAI") +
-              " · " +
-              (conf.model || "기본 모델") +
-              "\n진행 중인 응답이 끝난 뒤 실행하세요. 원본은 유지되며, 다음 메시지부터 이전 대화와 코드가 해당 공급자로 전송될 수 있습니다.",
+            location: vscode.ProgressLocation.Notification,
+            title: "이전 대화에서 텍스트를 추리는 중",
+            cancellable: true,
           },
-          "분기하고 열기",
-        ))
-      )
-        return;
+          async (_, token) => {
+            const result = await run((call) =>
+              history(call, t.id, count, () => token.isCancellationRequested),
+            );
+            if (!token.isCancellationRequested) return result;
+          },
+        );
+        if (!messages) return;
+        const text = context(messages, count);
+        handoff = {
+          cwd: t.cwd,
+          text,
+          name:
+            "[" +
+            (count ? "최근 " + messages.length + "개" : "요약") +
+            "] " +
+            choice.label.slice(0, 60),
+        };
+      }
+      const action = handoff ? "새 대화 열기" : "분기하고 열기";
+      const detail = [
+        choice.label,
+        (p?.url || "OpenAI") + " · " + (conf.model || "기본 모델"),
+        handoff
+          ? "텍스트 " +
+            handoff.text.length +
+            "자 · 이미지와 실행 로그 제외. 새 대화의 첫 요청부터 참고 자료로 전달되며 이전 말풍선은 표시되지 않습니다."
+          : "이전 대화와 코드가 다음 요청부터 전달됩니다. 긴 대화는 압축이 오래 걸릴 수 있습니다.",
+      ].join("\n");
+      for (;;) {
+        const answer = await w.showWarningMessage(
+          label + " · " + selected.label,
+          { modal: true, detail },
+          action,
+          ...(handoff ? ["전달 내용 미리보기"] : []),
+        );
+        if (answer === action) break;
+        if (!answer) return;
+        const uri = vscode.Uri.from({
+          scheme: "cps-preview",
+          path: "/" + crypto.randomUUID() + "/전달 내용.txt",
+        });
+        previews.set(uri.path, handoff.text);
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await w.showTextDocument(doc, { preview: true });
+        if (
+          !(await w.showInformationMessage(
+            "읽기 전용 미리보기 · 검토 후 전환을 계속하세요.",
+            "전환 계속",
+          ))
+        )
+          return;
+      }
       if (p) {
         trust(p);
         await probe(p);
       }
       if (file() !== f || core.read(f) !== raw)
         throw Error("설정이 변경되었습니다. 다시 선택하세요.");
-      id = await run((call) => fork(call, t.id, conf), t.cwd);
+      id = await run((call) => fork(call, t.id, conf, handoff), t.cwd);
+      if (handoff)
+        void w.showInformationMessage(
+          "참고 내용을 준비했습니다. 새 대화에서 다음 질문을 입력하세요.",
+        );
     }
     if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error("대화 ID 확인 실패");
     const uri = vscode.Uri.parse(

@@ -61,7 +61,7 @@ async function session(exe, home, cwd, fn) {
       clientInfo: {
         name: "codex_provider_switcher",
         title: "Codex Provider Switcher",
-        version: "1.2.1",
+        version: require("../package.json").version,
       },
       capabilities: { experimentalApi: true },
     });
@@ -73,13 +73,12 @@ async function session(exe, home, cwd, fn) {
     proc.kill();
   }
 }
-async function fork(call, threadId, conf) {
+async function fork(call, threadId, conf, handoff) {
   const modelProvider = conf.model_provider || "openai";
-  const r = await call("thread/fork", {
-    threadId,
+  const r = await call(handoff ? "thread/start" : "thread/fork", {
+    ...(handoff ? { cwd: handoff.cwd } : { threadId, excludeTurns: true }),
     modelProvider,
     model: conf.model || null,
-    excludeTurns: true,
     ephemeral: false,
     config: conf.model_reasoning_effort
       ? { model_reasoning_effort: conf.model_reasoning_effort }
@@ -95,6 +94,22 @@ async function fork(call, threadId, conf) {
     throw Error(
       "분기 결과의 모델 또는 공급자를 확인하지 못했습니다. 대화 목록을 확인하세요.",
     );
+  if (handoff) {
+    await call("thread/inject_items", {
+      threadId: r.thread.id,
+      items: [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: handoff.text }],
+        },
+      ],
+    });
+    await call("thread/name/set", {
+      threadId: r.thread.id,
+      name: handoff.name,
+    });
+  }
   return r.thread.id;
 }
 function localFolders(folders = []) {
