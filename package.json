@@ -1,0 +1,66 @@
+{
+  "name": "codex-provider-switcher",
+  "displayName": "Codex Provider Switcher",
+  "description": "Switch between OpenAI and your own Responses API provider from the VS Code status bar.",
+  "version": "1.0.0",
+  "publisher": "z8086486",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/z8086486/codex-provider-switcher.git"
+  },
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "*"
+  ],
+  "main": "./dist/extension.js",
+  "categories": [
+    "Other"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "cps.switch",
+        "title": "Codex: Switch Provider"
+      },
+      {
+        "command": "cps.import",
+        "title": "Codex: Import Provider"
+      },
+      {
+        "command": "cps.config",
+        "title": "Codex: Choose Provider Config File"
+      },
+      {
+        "command": "cps.test",
+        "title": "Codex: Test Provider Connection"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test",
+    "build": "esbuild src/extension.js --bundle --platform=node --target=node18 --external:vscode --outfile=dist/extension.js",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o codex-provider-switcher.vsix"
+  },
+  "dependencies": {
+    "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "prettier": "3.10.3"
+  }
+}

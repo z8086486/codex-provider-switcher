@@ -1,0 +1,50 @@
+name: VSIX
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run package
+      - run: |
+          unzip -t codex-provider-switcher.vsix
+          unzip -Z1 codex-provider-switcher.vsix | grep -Fx extension/dist/extension.js
+          if unzip -Z1 codex-provider-switcher.vsix | grep -Ei 'local.json|\.pem|\.crt|\.key|\.toml'; then exit 1; fi
+          sha256sum codex-provider-switcher.vsix > codex-provider-switcher.vsix.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: codex-provider-switcher
+          path: '*.vsix*'
+      - if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" *.vsix *.sha256 --verify-tag --generate-notes
