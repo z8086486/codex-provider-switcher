@@ -69,7 +69,7 @@ function catalog(p) {
               !JSON.parse(data).models?.some((m) => m.slug === p.model)
             )
               throw Error();
-            resolve(true);
+            resolve(JSON.parse(data).models.find((m) => m.slug === p.model));
           } catch {
             reject(Error("Codex 모델 목록에서 지정된 모델을 찾지 못했습니다."));
           }
@@ -80,7 +80,7 @@ function catalog(p) {
     req.on("error", reject);
   });
 }
-function change(input, p) {
+function change(input, p, catalogFile) {
   const before = parse(input),
     active = before.model_provider === provider;
   if (!active && (before.model_provider || "openai") !== "openai")
@@ -108,10 +108,11 @@ function change(input, p) {
       model_reasoning_effort: "none",
       web_search: "disabled",
     };
+    if (catalogFile) settings.model_catalog_json = catalogFile;
     const spec = {
       name: p.name,
       base_url: p.url,
-      model_catalog_url: p.url + "/catalog",
+      ...(!catalogFile ? { model_catalog_url: p.url + "/catalog" } : {}),
       wire_api: "responses",
       requires_openai_auth: false,
       supports_websockets: false,

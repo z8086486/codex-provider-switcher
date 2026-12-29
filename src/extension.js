@@ -3,7 +3,8 @@ const path = require("node:path"),
   fs = require("node:fs"),
   crypto = require("node:crypto");
 const core = require("./core");
-const { window: w, commands, Uri } = vscode;
+const { window: w, commands } = vscode;
+const { status, recent, probe } = require("./status");
 function activate(ctx) {
   const state = ctx.globalState;
   const file = () => core.target(state.get("configFile"));
@@ -33,23 +34,128 @@ function activate(ctx) {
       fs.writeFileSync(ca, p.certificate, { mode: 0o600 });
     process.env.CODEX_CA_CERTIFICATE = ca;
   }
-  function update() {
-    let name = "설정 확인";
+  let health = "미확인",
+    signature,
+    warning,
+    version = 0;
+  const checkpointKey = () =>
+    "switch." + crypto.createHash("sha256").update(file()).digest("hex");
+  const newChat = () => commands.executeCommand("chatgpt.newChat");
+  const diagnose = async (p) => {
+    const check = ++version;
+    health = "점검 중";
     try {
-      const conf = core.parse(core.read(file()));
-      const id = conf.model_provider || "openai";
-      name =
-        id === "openai" ? "OpenAI" : conf.model_providers?.[id]?.name || id;
-    } catch {}
-    bar.text = "$(arrow-swap) Codex · " + name.replaceAll("$", "");
-    bar.tooltip = "공급자 전환 · " + file();
+      await core.catalog(p);
+      await probe(p);
+      if (check === version) health = "정상";
+    } catch (e) {
+      if (check === version) health = "실패";
+      throw e;
+    } finally {
+      if (check === version) update();
+    }
+  };
+  function update() {
+    try {
+      const f = file(),
+        raw = core.read(f),
+        conf = core.parse(raw);
+      const sig = JSON.stringify([
+        f,
+        conf.model_provider,
+        conf.model,
+        conf.model_providers?.[core.provider]?.base_url,
+      ]);
+      const last = state.get(checkpointKey());
+      const checkpoint = last?.sig === sig ? last.ts : 0;
+      if (sig !== signature) {
+        signature = sig;
+        health = "미확인";
+        version++;
+        if (conf.model_provider === core.provider) {
+          const p = profile();
+          if (
+            p &&
+            p.model === conf.model &&
+            p.url === conf.model_providers?.[core.provider]?.base_url
+          ) {
+            trust(p);
+            void diagnose(p).catch((e) =>
+              w.showWarningMessage("공급자 점검 실패 · " + e.message),
+            );
+          } else health = "실패";
+        }
+      }
+      const folders = vscode.workspace.workspaceFolders || [];
+      const record =
+        folders.length === 1 ? recent(f, folders[0].uri.fsPath) : null;
+      const view = status(conf, record, checkpoint, health);
+      const reverted = last && last.sig !== sig && last.ts > Date.now() - 60000;
+      const alert = reverted
+        ? "전환 후 설정 변경 감지"
+        : view.warning
+          ? view.tag
+          : "";
+      bar.text =
+        (alert ? "$(warning) " : "$(arrow-swap) ") +
+        (reverted ? "Codex · " + alert : view.text.replaceAll("$", ""));
+      bar.backgroundColor = alert
+        ? new vscode.ThemeColor("statusBarItem.warningBackground")
+        : undefined;
+      bar.tooltip = [
+        ...view.details,
+        "최근 기록은 열려 있는 탭과 다를 수 있습니다.",
+        f,
+      ].join("\n");
+      if (alert && warning !== alert)
+        void w
+          .showWarningMessage(
+            alert + " · " + view.details.slice(0, 2).join(" / "),
+            "새 Codex 대화",
+            "상태 확인",
+          )
+          .then((x) =>
+            x === "새 Codex 대화"
+              ? newChat()
+              : x
+                ? commands.executeCommand("cps.status")
+                : undefined,
+          );
+      warning = alert;
+    } catch {
+      bar.text = "$(warning) Codex · 설정 확인 필요";
+      bar.tooltip = file();
+    }
     bar.show();
   }
   update();
-  try {
-    trust(profile());
-  } catch (e) {
-    w.showWarningMessage(e.message);
+  const timer = setInterval(() => {
+    if (w.state.focused) update();
+  }, 4000);
+  ctx.subscriptions.push(
+    { dispose: () => clearInterval(timer) },
+    w.onDidChangeWindowState((e) => {
+      if (e.focused) update();
+    }),
+  );
+  const pending = state.get("pending");
+  if (pending && pending.file === file()) {
+    void state.update("pending", undefined);
+    if (Date.now() - pending.ts < 120000 && signature === pending.sig) {
+      void w
+        .showInformationMessage(
+          "공급자 설정 적용 · 기존 대화는 이전 모델을 유지할 수 있습니다.",
+          "새 Codex 대화",
+          "상태 확인",
+        )
+        .then((x) =>
+          x === "새 Codex 대화"
+            ? newChat()
+            : x
+              ? commands.executeCommand("cps.status")
+              : undefined,
+        );
+    }
   }
   let running = false;
   function cmd(name, fn) {
@@ -109,12 +215,22 @@ function activate(ctx) {
         "등록했습니다. 하단 Codex 버튼에서 공급자를 선택하세요.",
       );
   });
+  cmd("status", async () => {
+    update();
+    const action = await w.showInformationMessage(
+      "Codex 공급자 상태",
+      { modal: true, detail: bar.tooltip },
+      "새 Codex 대화",
+    );
+    if (action) await newChat();
+  });
   cmd("test", async () => {
     const p = profile() || (await configure());
     if (p) {
       await core.catalog(p);
+      await probe(p);
       w.showInformationMessage(
-        p.name + " · " + p.model + " 모델 목록 확인 완료",
+        p.name + " · " + p.model + " 모델 목록과 실제 응답 확인 완료",
       );
     }
   });
@@ -164,6 +280,11 @@ function activate(ctx) {
           key: "gateway",
         },
         {
+          label: "$(pulse) 공급자와 최근 대화 확인",
+          key: "status",
+        },
+        { label: "$(add) 새 Codex 대화", key: "new" },
+        {
           label: "$(file) 설정 경로 확인 및 변경",
           description: f,
           key: "path",
@@ -172,6 +293,11 @@ function activate(ctx) {
       { title: "Codex 공급자 전환", placeHolder: f },
     );
     if (!option) return;
+    if (option.key === "new") return newChat();
+    if (option.key === "status") {
+      running = false;
+      return commands.executeCommand("cps.status");
+    }
     if (option.key === "path") {
       running = false;
       return commands.executeCommand("cps.config");
@@ -190,7 +316,19 @@ function activate(ctx) {
       )
     )
       throw Error("열려 있는 config.toml을 먼저 저장하세요.");
-    const output = core.change(orig, active ? null : p);
+    const catalogFile = active
+      ? undefined
+      : path.join(
+          ctx.globalStorageUri.fsPath,
+          "catalog-" +
+            crypto
+              .createHash("sha256")
+              .update(p.url + p.model)
+              .digest("hex")
+              .slice(0, 16) +
+            ".json",
+        );
+    const output = core.change(orig, active ? null : p, catalogFile);
     const detail =
       (active
         ? "이전에 사용한 OpenAI 설정을 복원합니다."
@@ -208,10 +346,28 @@ function activate(ctx) {
     )
       return;
     if (!active) {
-      await core.catalog(p);
+      const model = await core.catalog(p);
+      await probe(p);
       trust(p);
+      fs.mkdirSync(ctx.globalStorageUri.fsPath, { recursive: true });
+      fs.writeFileSync(catalogFile, JSON.stringify({ models: [model] }), {
+        mode: 0o600,
+      });
     }
+    const conf = core.parse(output);
+    const marker = {
+      file: f,
+      ts: Date.now(),
+      sig: JSON.stringify([
+        f,
+        conf.model_provider,
+        conf.model,
+        conf.model_providers?.[core.provider]?.base_url,
+      ]),
+    };
     core.commit(f, orig, output);
+    await state.update(checkpointKey(), marker);
+    await state.update("pending", marker);
     await commands.executeCommand("workbench.action.reloadWindow");
   });
 }
