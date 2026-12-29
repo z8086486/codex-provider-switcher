@@ -3,13 +3,14 @@ const fs = require("node:fs"),
   https = require("node:https");
 const { provider } = require("./core");
 
-// Read just the newest Codex IDE thread metadata for this project, never messages.
+// Read just the newest Codex IDE thread metadata for the isolated window or default project, never messages.
 function recent(
   file,
   cwd,
   dbRoot = process.env.CODEX_SQLITE_HOME || path.dirname(file),
+  windowHome,
 ) {
-  if (!cwd) return null;
+  if (!cwd && !windowHome) return null;
   let db;
   try {
     const { DatabaseSync } = require("node:sqlite");
@@ -19,15 +20,40 @@ function recent(
       .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
     if (!dbFile) return null;
     db = new DatabaseSync(path.join(dbRoot, dbFile), { readOnly: true });
+    // A fork may keep its original cwd. Its rollout belongs to the target window.
+    let scope = "cwd=? AND model_provider<>?";
+    let params = [cwd, provider];
+    if (windowHome) {
+      const roots = new Set([path.resolve(windowHome)]);
+      if (fs.existsSync(windowHome))
+        roots.add(fs.realpathSync.native(windowHome));
+      const normalize = (s) =>
+        process.platform === "win32"
+          ? s
+              .replaceAll("\\", "/")
+              .replace(/^\/\/\?\//, "")
+              .toLowerCase()
+          : s;
+      params = Array.from(roots, (root) =>
+        normalize(path.join(root, "sessions") + path.sep),
+      );
+      const column =
+        process.platform === "win32"
+          ? "lower(replace(replace(rollout_path, char(92), '/'), '//?/', ''))"
+          : "rollout_path";
+      scope =
+        "(" + params.map(() => "instr(" + column + ", ?)=1").join(" OR ") + ")";
+    }
     return (
       db
         .prepare(
           `SELECT model_provider AS provider, model, created_at_ms AS created, updated_at_ms AS updated
- FROM threads WHERE archived=0 AND source='vscode' AND originator='codex_vscode'
- AND cwd=? AND tokens_used>0 AND model IS NOT NULL
+ FROM threads WHERE archived=0 AND source='vscode'
+ AND originator IN ('codex_vscode','codex_provider_switcher')
+ AND ${scope} AND tokens_used>0 AND model IS NOT NULL
  ORDER BY updated_at_ms DESC LIMIT 1`,
         )
-        .get(cwd) || null
+        .get(...params) || null
     );
   } catch {
     return null;
@@ -46,7 +72,9 @@ function status(conf, record, checkpoint, health) {
   const relevant = record && record.updated > checkpoint;
   if (record) {
     details.push(
-      "이 폴더의 최근 VS Code 기록  " +
+      (id === provider
+        ? "이 창의 최근 Codex 기록  "
+        : "이 폴더의 최근 기본 공급자 기록  ") +
         record.provider +
         " / " +
         record.model +
@@ -72,10 +100,12 @@ function status(conf, record, checkpoint, health) {
     : failure
       ? "연결 실패"
       : !relevant
-        ? "새 대화 미확인"
-        : checkpoint && record.created < checkpoint
-          ? "기존 대화 기록"
-          : "최근 기록 일치";
+        ? "사용 기록 대기"
+        : id === provider && health === "정상"
+          ? "연결 확인"
+          : checkpoint && record.created < checkpoint
+            ? "기존 대화 기록"
+            : "최근 기록 일치";
   return { warning, tag, details, text: "Codex 설정 · " + name + " · " + tag };
 }
 

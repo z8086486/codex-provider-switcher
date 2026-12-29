@@ -89,8 +89,12 @@ function activate(ctx) {
         }
       }
       const folders = vscode.workspace.workspaceFolders || [];
-      const record =
-        folders.length === 1 ? recent(f, folders[0].uri.fsPath, win.sql) : null;
+      const record = recent(
+        f,
+        folders.length === 1 ? folders[0].uri.fsPath : null,
+        win.sql,
+        local ? win.home : undefined,
+      );
       const view = status(conf, record, checkpoint, health);
       if (local && process.env.CODEX_HOME !== win.home)
         throw Error("창 전용 설정 변경 감지");

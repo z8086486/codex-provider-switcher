@@ -13,17 +13,17 @@ test("use only local model catalog, then restore original settings", () => {
   assert.equal(change(updated, null), original);
 });
 test("successful probe is not proof of session switch", () => {
-  assert.equal(status(cfg, null, 10, "정상").tag, "새 대화 미확인");
-  assert.equal(status(cfg, existing, 30, "정상").tag, "새 대화 미확인");
+  assert.equal(status(cfg, null, 10, "정상").tag, "사용 기록 대기");
+  assert.equal(status(cfg, existing, 30, "정상").tag, "사용 기록 대기");
   assert.equal(status(cfg, existing, 10, "정상").tag, "최근 기록 불일치");
   assert.equal(status(cfg, null, 10, "실패").warning, true);
 });
 test("distinguish new threads, resumed threads, incorrect model and incorrect provider", () => {
   const next = { provider, model: p.model, created: 15, updated: 18 };
-  assert.equal(status(cfg, next, 10, "정상").tag, "최근 기록 일치");
+  assert.equal(status(cfg, next, 10, "정상").tag, "연결 확인");
   assert.equal(
     status(cfg, { ...next, created: 1 }, 10, "정상").tag,
-    "기존 대화 기록",
+    "연결 확인",
   );
   for (const edit of [{ provider: "openai" }, { model: "gpt" }])
     assert.ok(status(cfg, { ...next, ...edit }, 10, "정상").warning);
@@ -46,4 +46,49 @@ test("only read metadata of matching VS Code project", (t) => {
   db.close();
   assert.equal(recent("", "folder", dir).model, "gpt");
   assert.equal(recent("", "another", dir), null);
+});
+test("window isolates switcher-created summaries and regular chats even with identical workspace paths", (t) => {
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = require("node:sqlite"));
+  } catch {
+    return t.skip("requires node:sqlite");
+  }
+  const fs = require("node:fs"),
+    path = require("node:path");
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "cps-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const db = new DatabaseSync(path.join(root, "state_5.sqlite"));
+  db.exec(
+    "CREATE TABLE threads(model_provider,model,created_at_ms,updated_at_ms,archived,source,originator,cwd,tokens_used,rollout_path)",
+  );
+  const add = (dir, origin, ts, tokens = 50) =>
+    db
+      .prepare("INSERT INTO threads VALUES(?,?,?,?,0,?,?,?,?,?)")
+      .run(
+        dir ? provider : "openai",
+        dir ? p.model : "gpt",
+        ts,
+        ts,
+        "vscode",
+        origin,
+        "project",
+        tokens,
+        path.join(root, dir, "sessions", "date", "record.jsonl"),
+      );
+  add("", "codex_vscode", 10);
+  add("A", "codex_provider_switcher", 20);
+  add("AB", "codex_vscode", 30);
+  add("A", "codex_vscode", 35, 0);
+  add("A", "codex_work_desktop", 40);
+  db.close();
+  const latest = (dir) => recent("", "project", root, path.join(root, dir));
+  assert.equal(latest("A").updated, 20);
+  assert.equal(latest("AB").updated, 30);
+  assert.equal(latest("B"), null);
+  assert.equal(recent("", "project", root).updated, 10);
+  assert.equal(recent("", null, root, path.join(root, "A")).updated, 20);
+  assert.equal(recent("", "different", root, path.join(root, "A")).updated, 20);
+  assert.equal(status(cfg, latest("A"), 15, "정상").tag, "연결 확인");
+  assert.equal(status(cfg, latest("A"), 15, "실패").tag, "연결 실패");
 });
