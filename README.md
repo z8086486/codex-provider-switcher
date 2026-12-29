@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="80" alt="Codex Provider Switcher">
+
 # Codex Provider Switcher
 
 VS Code 상태 표시줄에서 OpenAI와 연구실의 Codex 호환 모델을 전환합니다. 현재 창에서만 공급자를 바꿉니다. 다른 창과 새로 여는 창은 기존 기본 설정을 사용합니다.
@@ -8,12 +10,31 @@ VS Code 상태 표시줄에서 OpenAI와 연구실의 Codex 호환 모델을 전
 
 macOS, Windows, Linux에서 같은 VSIX를 사용합니다. 로컬 VS Code 1.95 이상과 [OpenAI Codex 확장](https://marketplace.visualstudio.com/items?itemName=openai.chatgpt)이 필요합니다. AccountDock은 선택 사항입니다.
 
-1. VS Code 확장 보기에서 **… → Install from VSIX…** 를 선택하고 다운로드한 파일을 엽니다.
-2. 하단 **Codex · 현재 창** 를 클릭하고 **사용자 지정 공급자 등록**을 선택합니다. 관리자가 전달한 연결 JSON을 열고 주소와 인증서를 확인합니다. 공급자가 포함된 연구실 설치본은 이 단계를 건너뜁니다.
-3. 작업을 저장하고 **현재 창 전환**를 선택합니다. 현재 창이 다시 로드되고 Codex가 열리면 기존 대화 이어가기 또는 새 Codex 대화를 선택합니다.
-4. 돌아올 때는 같은 버튼에서 **OpenAI**를 선택합니다.
+### 1. 확장 설치
 
-명령 팔레트에서도 **Codex: Switch Provider**를 실행할 수 있습니다. **Codex: Test Provider Connection**은 모델 목록을 조회하고 고정된 테스트 문구로 실제 응답과 모델 ID를 확인합니다. 전환 시에도 같은 검사를 실행합니다. 작업 폴더의 파일이나 대화 내용은 이 검사에 포함하지 않습니다.
+**F1**을 누르고 `Extensions: Install from VSIX...`를 실행한 뒤 **codex-provider-switcher.vsix**를 선택합니다. 업데이트 시에도 같은 방법으로 설치하고 창을 다시 로드합니다.
+
+![VSIX 설치 명령](docs/install.png)
+
+확장 보기에서 아래 두 항목을 확인하세요. 설치 화면은 macOS 기준입니다.
+
+![Codex와 전환 확장 설치 확인](docs/installed.png)
+
+### 2. 현재 창에서 공급자 선택
+
+하단 **Codex · 현재 창**을 누르거나 F1에서 **Codex: Switch Provider**를 실행합니다. **사용자 지정 공급자 등록**에서 관리자가 전달한 연결 JSON을 선택하고 주소와 인증서를 확인합니다. 공급자가 포함된 설치본은 목록에서 공급자 이름을 바로 선택합니다.
+
+![공개 설치본의 공급자 선택 메뉴](docs/public.png)
+
+작업을 저장하고 **현재 창 전환**을 누르세요. 창이 다시 열리면 **새 Codex 대화** 또는 **기존 대화 이어가기**를 선택합니다. 기본 설정으로 돌아가려면 같은 메뉴에서 **OpenAI**를 선택하세요.
+
+### 3. 응답 확인
+
+F1에서 **Codex: Test Provider Connection**을 실행합니다. 고정된 테스트 문구로 응답과 모델 ID를 확인하며, 작업 파일이나 대화 기록은 이 검사에 포함되지 않습니다. 전환할 때도 같은 검사를 실행합니다.
+
+![연결 점검 명령](docs/test.png)
+
+v1.4.3부터 공급자가 모델 목록에 명시한 기본 추론 수준을 지원 목록과 대조해 적용합니다. 기본값이 없거나 유효하지 않으면 `none`을 사용합니다. 연결 검사에만 최대 128토큰을 지정합니다.
 
 ## 기존 대화 이어가기
 

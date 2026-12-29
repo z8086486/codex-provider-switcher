@@ -130,7 +130,7 @@ function probe(p) {
     const body = JSON.stringify({
       model: p.model,
       input: "Reply only OK.",
-      max_output_tokens: 32,
+      max_output_tokens: 128,
       stream: false,
       store: false,
     });

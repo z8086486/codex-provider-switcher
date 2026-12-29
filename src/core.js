@@ -80,7 +80,7 @@ function catalog(p) {
     req.on("error", reject);
   });
 }
-function change(input, p, catalogFile) {
+function change(input, p, catalogFile, effort = "none") {
   const before = parse(input),
     active = before.model_provider === provider;
   if (!active && (before.model_provider || "openai") !== "openai")
@@ -105,7 +105,7 @@ function change(input, p, catalogFile) {
     const settings = {
       model_provider: provider,
       model: p.model,
-      model_reasoning_effort: "none",
+      model_reasoning_effort: effort,
       web_search: "disabled",
     };
     if (catalogFile) settings.model_catalog_json = catalogFile;

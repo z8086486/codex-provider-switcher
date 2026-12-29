@@ -49,7 +49,15 @@ function windowConfig(root, sessionId, original, db, workspace) {
       if (p.certificate) write(cert, p.certificate);
       write(catalog, JSON.stringify({ models: [model] }));
       // Do not copy account secrets, MCP settings or provider credentials.
-      write(file, core.change("", p, catalog));
+      const effort = model.default_reasoning_level;
+      const supported =
+        ["none", "minimal", "low", "medium", "high", "xhigh"].includes(
+          effort,
+        ) &&
+        model.supported_reasoning_levels?.some(
+          (level) => level.effort === effort,
+        );
+      write(file, core.change("", p, catalog, supported ? effort : "none"));
       write(marker, JSON.stringify(p));
     },
     disable() {

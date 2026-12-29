@@ -60,3 +60,29 @@ test("reload handoff applies once and expires before a future window", () => {
   s.set("nextWindow", { from: "A", at: 100 });
   assert.equal(claimWindow(s, "D", 31000), "D");
 });
+test("window honors an advertised reasoning default without changing the original", (t) => {
+  const { window, original } = setup(t),
+    win = window("target");
+  win.enable(p, {
+    slug: p.model,
+    default_reasoning_level: "high",
+    supported_reasoning_levels: [{ effort: "high" }],
+  });
+  assert.equal(
+    parse(fs.readFileSync(win.file, "utf8")).model_reasoning_effort,
+    "high",
+  );
+  assert.equal(
+    parse(fs.readFileSync(original, "utf8")).model_reasoning_effort,
+    undefined,
+  );
+  win.enable(p, {
+    slug: p.model,
+    default_reasoning_level: "xhigh",
+    supported_reasoning_levels: [],
+  });
+  assert.equal(
+    parse(fs.readFileSync(win.file, "utf8")).model_reasoning_effort,
+    "none",
+  );
+});

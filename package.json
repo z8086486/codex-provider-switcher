@@ -2,7 +2,7 @@
   "name": "codex-provider-switcher",
   "displayName": "Codex Provider Switcher",
   "description": "Switch between OpenAI and your own Responses API provider from the VS Code status bar.",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "publisher": "z8086486",
   "license": "UNLICENSED",
   "repository": {
@@ -70,5 +70,6 @@
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "prettier": "3.10.3"
-  }
+  },
+  "icon": "assets/icon.png"
 }
