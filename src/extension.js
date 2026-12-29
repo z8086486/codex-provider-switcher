@@ -111,12 +111,12 @@ function activate(ctx) {
         void w
           .showWarningMessage(
             alert + " · " + view.details.slice(0, 2).join(" / "),
-            "새 Codex 대화",
+            "기존 대화 이어가기",
             "상태 확인",
           )
           .then((x) =>
-            x === "새 Codex 대화"
-              ? newChat()
+            x === "기존 대화 이어가기"
+              ? commands.executeCommand("cps.continue")
               : x
                 ? commands.executeCommand("cps.status")
                 : undefined,
@@ -144,13 +144,13 @@ function activate(ctx) {
     if (Date.now() - pending.ts < 120000 && signature === pending.sig) {
       void w
         .showInformationMessage(
-          "공급자 설정 적용 · 기존 대화는 이전 모델을 유지할 수 있습니다.",
-          "새 Codex 대화",
+          "기존 대화는 원래 공급자를 유지합니다. 대화 내용을 이어받아 선택한 모델로 분기할 수 있습니다.",
+          "기존 대화 이어가기",
           "상태 확인",
         )
         .then((x) =>
-          x === "새 Codex 대화"
-            ? newChat()
+          x === "기존 대화 이어가기"
+            ? commands.executeCommand("cps.continue")
             : x
               ? commands.executeCommand("cps.status")
               : undefined,
@@ -215,14 +215,143 @@ function activate(ctx) {
         "등록했습니다. 하단 Codex 버튼에서 공급자를 선택하세요.",
       );
   });
+  async function continueChat() {
+    const ext = vscode.extensions.getExtension("openai.chatgpt");
+    if (!ext) throw Error("이 창에서 OpenAI Codex 확장을 활성화하세요.");
+    if (vscode.env.remoteName)
+      throw Error(
+        "원격 창(" +
+          vscode.env.remoteName +
+          ")입니다. 로컬 VS Code 창에서 기존 대화 이어가기를 실행하세요.",
+      );
+    if (
+      process.platform === "win32" &&
+      vscode.workspace
+        .getConfiguration("chatgpt")
+        .get("runCodexInWindowsSubsystemForLinux", false)
+    )
+      throw Error("WSL에 저장된 대화는 지원하지 않습니다.");
+    const { binary, session, fork, localFolders } = require("./continue");
+    const folders = localFolders(vscode.workspace.workspaceFolders);
+    const f = file(),
+      raw = core.read(f),
+      conf = core.parse(raw),
+      target = conf.model_provider || "openai";
+    if (!["openai", core.provider].includes(target))
+      throw Error("지원하지 않는 공급자입니다.");
+    const p = target === core.provider ? profile() : null;
+    if (
+      target === core.provider &&
+      (!p ||
+        p.url !== conf.model_providers?.[target]?.base_url ||
+        p.model !== conf.model)
+    )
+      throw Error("등록한 공급자와 현재 설정이 다릅니다.");
+    const exe = binary(ext.extensionPath),
+      run = (fn, cwd = require("node:os").homedir()) =>
+        session(exe, path.dirname(f), cwd, fn);
+    const label = p?.name || "OpenAI";
+    let scoped = folders.length > 0,
+      cursor = null,
+      choice;
+    do {
+      const page = await run((call) =>
+        call("thread/list", {
+          ...(scoped ? { cwd: folders } : {}),
+          currentAccountOnly: true,
+          modelProviders: [],
+          sourceKinds: ["vscode"],
+          sortKey: "updated_at",
+          limit: 100,
+          cursor,
+        }),
+      );
+      const items = page.data.map((t) => ({
+        label: (t.name || t.preview || "제목 없음")
+          .replace(/\s+/g, " ")
+          .slice(0, 90),
+        description:
+          t.modelProvider +
+          " · " +
+          new Date(t.updatedAt * 1000).toLocaleString(),
+        detail: t.cwd,
+        thread: t,
+      }));
+      cursor = page.nextCursor;
+      if (cursor) items.push({ label: "이전 대화 더 보기" });
+      if (scoped)
+        items.push({
+          label: "$(folder-opened) 모든 프로젝트에서 찾기",
+          all: true,
+        });
+      if (!items.length)
+        throw Error(
+          "현재 계정의 로컬 VS Code 대화를 찾지 못했습니다. Codex 설정 경로를 확인하세요.",
+        );
+      choice = await w.showQuickPick(items, {
+        title:
+          label +
+          "에서 이어갈 대화 선택 · " +
+          (scoped ? "현재 작업 영역" : "모든 프로젝트"),
+        matchOnDetail: true,
+        placeHolder: "원본을 보존하고 대화 내용을 이어받습니다.",
+      });
+      if (!choice) return;
+      if (choice.all) {
+        scoped = false;
+        cursor = null;
+      }
+    } while (!choice.thread);
+    const t = choice.thread;
+    if (
+      !t.cwd ||
+      !path.isAbsolute(t.cwd) ||
+      !fs.statSync(t.cwd, { throwIfNoEntry: false })?.isDirectory()
+    )
+      throw Error("원본 대화의 작업 폴더를 이 기기에서 찾을 수 없습니다.");
+    let id = t.id;
+    if (t.modelProvider !== target) {
+      if (
+        !(await w.showWarningMessage(
+          label + "에서 대화를 이어갈까요?",
+          {
+            modal: true,
+            detail:
+              choice.label +
+              "\n" +
+              (p?.url || "OpenAI") +
+              " · " +
+              (conf.model || "기본 모델") +
+              "\n진행 중인 응답이 끝난 뒤 실행하세요. 원본은 유지되며, 다음 메시지부터 이전 대화와 코드가 해당 공급자로 전송될 수 있습니다.",
+          },
+          "분기하고 열기",
+        ))
+      )
+        return;
+      if (p) {
+        trust(p);
+        await probe(p);
+      }
+      if (file() !== f || core.read(f) !== raw)
+        throw Error("설정이 변경되었습니다. 다시 선택하세요.");
+      id = await run((call) => fork(call, t.id, conf), t.cwd);
+    }
+    if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error("대화 ID 확인 실패");
+    const uri = vscode.Uri.parse(
+      `${vscode.env.uriScheme}://openai.chatgpt/local/${id}`,
+    );
+    if (!(await vscode.env.openExternal(uri)))
+      throw Error("Codex 대화 목록에서 최근 대화를 열어 주세요.");
+  }
+  cmd("continue", continueChat);
   cmd("status", async () => {
     update();
     const action = await w.showInformationMessage(
       "Codex 공급자 상태",
       { modal: true, detail: bar.tooltip },
-      "새 Codex 대화",
+      "기존 대화 이어가기",
     );
-    if (action) await newChat();
+    if (action) await continueChat();
   });
   cmd("test", async () => {
     const p = profile() || (await configure());
@@ -251,9 +380,10 @@ function activate(ctx) {
       throw Error("먼저 OpenAI Codex 확장을 설치하세요.");
     if (
       vscode.env.remoteName ||
-      vscode.workspace
-        .getConfiguration("chatgpt")
-        .get("runCodexInWindowsSubsystemForLinux", false)
+      (process.platform === "win32" &&
+        vscode.workspace
+          .getConfiguration("chatgpt")
+          .get("runCodexInWindowsSubsystemForLinux", false))
     )
       throw Error(
         "로컬 VS Code 창에서 실행하세요. WSL 및 원격 환경은 지원하지 않습니다.",
@@ -283,6 +413,11 @@ function activate(ctx) {
           label: "$(pulse) 공급자와 최근 대화 확인",
           key: "status",
         },
+        {
+          label: "$(git-branch) 기존 대화 이어가기",
+          description: "모델 변경 시 원본 보존 후 분기",
+          key: "continue",
+        },
         { label: "$(add) 새 Codex 대화", key: "new" },
         {
           label: "$(file) 설정 경로 확인 및 변경",
@@ -293,6 +428,7 @@ function activate(ctx) {
       { title: "Codex 공급자 전환", placeHolder: f },
     );
     if (!option) return;
+    if (option.key === "continue") return continueChat();
     if (option.key === "new") return newChat();
     if (option.key === "status") {
       running = false;
@@ -333,7 +469,7 @@ function activate(ctx) {
       (active
         ? "이전에 사용한 OpenAI 설정을 복원합니다."
         : p.url +
-          "\n새 대화의 요청과 포함된 파일 내용이 이 서버로 전달됩니다.") +
+          "\n새 대화 및 분기에서 보내는 대화 맥락과 포함된 파일 내용이 이 서버로 전달됩니다.") +
       "\n\n" +
       f +
       "\n이 설정을 공유하는 다른 앱과 창에도 적용될 수 있습니다. 실행 중인 작업을 마친 뒤 전환하세요.";
