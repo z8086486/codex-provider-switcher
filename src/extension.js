@@ -4,7 +4,7 @@ const path = require("node:path"),
   crypto = require("node:crypto");
 const core = require("./core");
 const { window: w, commands } = vscode;
-const { status, recent, probe } = require("./status");
+const { status, recent, probe, indicator } = require("./status");
 function activate(ctx) {
   const state = ctx.globalState;
   const original = core.target(
@@ -40,13 +40,14 @@ function activate(ctx) {
   ctx.subscriptions.push(bar);
   let health = "미확인",
     signature,
-    warning,
+    switching = false,
     version = 0;
   const checkpointKey = () => "switch." + win.key;
   const newChat = () => commands.executeCommand("chatgpt.newChat");
   const diagnose = async (p) => {
     const check = ++version;
     health = "점검 중";
+    update();
     try {
       await core.catalog(p);
       await probe(p);
@@ -59,7 +60,7 @@ function activate(ctx) {
     }
   };
   let snapshot;
-  function update() {
+  function update(includeHistory = false) {
     try {
       const f = file(),
         raw = core.read(f),
@@ -86,53 +87,41 @@ function activate(ctx) {
             void diagnose(p).catch((e) =>
               w.showWarningMessage("공급자 점검 실패 · " + e.message),
             );
-          } else health = "실패";
+          } else health = "설정 오류";
         }
       }
       const folders = vscode.workspace.workspaceFolders || [];
-      const record = recent(
-        f,
-        folders.length === 1 ? folders[0].uri.fsPath : null,
-        win.sql,
-        local ? win.home : undefined,
-      );
+      const record = includeHistory
+        ? recent(
+            f,
+            folders.length === 1 ? folders[0].uri.fsPath : null,
+            win.sql,
+            local ? win.home : undefined,
+          )
+        : null;
       const view = status(conf, record, checkpoint, health);
       if (local && process.env.CODEX_HOME !== win.home)
         throw Error("창 전용 설정 변경 감지");
       const reverted = last && last.sig !== sig && last.ts > Date.now() - 60000;
-      const alert = reverted
-        ? "전환 후 설정 변경 감지"
-        : view.warning
-          ? view.tag
-          : "";
-      bar.text =
-        (alert ? "$(warning) " : "$(arrow-swap) ") +
-        (reverted
-          ? "Codex · " + alert
-          : view.text
-              .replace("Codex 설정", "Codex · 현재 창")
-              .replaceAll("$", ""));
-      bar.backgroundColor = alert
-        ? new vscode.ThemeColor("statusBarItem.warningBackground")
+      const display = indicator(view, switching, reverted);
+      bar.text = display.text;
+      bar.backgroundColor = display.level
+        ? new vscode.ThemeColor("statusBarItem." + display.level + "Background")
         : undefined;
       snapshot = view;
-      bar.tooltip = view.details.join("\n");
-      if (alert && warning !== alert)
-        void w
-          .showWarningMessage(
-            alert + " · " + view.details.slice(0, 2).join(" / "),
-            "기존 대화 이어가기",
-            "상태 확인",
-          )
-          .then((x) =>
-            x === "기존 대화 이어가기"
-              ? commands.executeCommand("cps.continue")
-              : x
-                ? commands.executeCommand("cps.status")
-                : undefined,
-          );
-      warning = alert;
+      bar.tooltip = [
+        "현재 창 기본 공급자 · " + view.name,
+        view.custom
+          ? "서버 응답 · " + health
+          : "기본 설정 사용 · 서버 확인 생략",
+        ...(reverted ? ["전환 후 설정 변경 감지"] : []),
+        "기존 대화는 원래 공급자를 유지할 수 있습니다.",
+        "클릭 → 공급자와 최근 대화 확인",
+      ].join("\n");
     } catch {
+      bar.backgroundColor = new vscode.ThemeColor(
+        "statusBarItem.warningBackground",
+      );
       bar.text = "$(warning) Codex · 설정 확인 필요";
       snapshot = null;
       bar.tooltip = "설정을 읽을 수 없습니다. 설정 경로를 확인하세요.";
@@ -180,6 +169,7 @@ function activate(ctx) {
         } catch (e) {
           w.showErrorMessage("Codex Provider Switcher · " + e.message);
         } finally {
+          switching = false;
           running = false;
           update();
         }
@@ -457,7 +447,7 @@ function activate(ctx) {
   cmd("continue", continueChat);
   cmd("status", async () => {
     for (;;) {
-      update();
+      update(true);
       const v = snapshot;
       if (!v) throw Error("설정을 읽을 수 없습니다. 설정 경로를 확인하세요.");
       const rows = [
@@ -517,8 +507,11 @@ function activate(ctx) {
   cmd("test", async () => {
     const p = profile() || (await configure());
     if (p) {
-      await core.catalog(p);
-      await probe(p);
+      if (local) await diagnose(p);
+      else {
+        await core.catalog(p);
+        await probe(p);
+      }
       w.showInformationMessage(
         p.name + " · " + p.model + " 모델 목록과 실제 응답 확인 완료",
       );
@@ -639,6 +632,8 @@ function activate(ctx) {
       ))
     )
       return;
+    switching = true;
+    update();
     if (active) win.disable();
     else {
       const model = await core.catalog(p);

@@ -1,6 +1,6 @@
 const { test } = require("node:test"),
   assert = require("node:assert/strict");
-const { status, recent } = require("../src/status"),
+const { status, recent, indicator } = require("../src/status"),
   { change, parse, provider } = require("../src/core");
 const p = { model: "small", name: "Example", url: "https://example.org/v1" };
 const original = 'model="gpt"\nmodel_catalog_json="/previous"\n';
@@ -26,7 +26,7 @@ test("distinguish new threads, resumed threads, incorrect model and incorrect pr
     "연결 확인",
   );
   for (const edit of [{ provider: "openai" }, { model: "gpt" }])
-    assert.ok(status(cfg, { ...next, ...edit }, 10, "정상").warning);
+    assert.equal(status(cfg, { ...next, ...edit }, 10, "정상").warning, false);
 });
 test("only read metadata of matching VS Code project", (t) => {
   let DatabaseSync;
@@ -103,4 +103,28 @@ test("server health and local usage remain independent when history cannot be re
     status(cfg, { provider, model: p.model, updated: 22 }, 10, "정상").usage,
     "모델 일치",
   );
+});
+test("folderless OpenAI status keeps history diagnostics in details only", () => {
+  const view = status({}, recent("", null), 0, "미확인");
+  assert.equal(view.tag, "기록 조회 불가");
+  assert.match(view.note, /폴더/);
+  assert.equal(indicator(view).text, "🟢 OpenAI");
+});
+test("missing DB, pending and mismatching records never change provider indicator", () => {
+  for (const record of [null, existing, { issue: "unavailable" }]) {
+    const v = status(cfg, record, 0, "정상");
+    assert.deepEqual(indicator(v), { text: "🟢 Example" });
+    assert.equal(v.warning, false);
+  }
+});
+test("transition, check, configuration and network failures are distinct", () => {
+  const v = (h) => status(cfg, null, 0, h);
+  assert.equal(indicator(v("정상"), true).text, "🟡 전환 중");
+  assert.match(indicator(v("점검 중")).text, /점검 중/);
+  assert.equal(indicator(v("설정 오류")).level, "warning");
+  assert.equal(indicator(v("정상"), false, true).level, "warning");
+  assert.deepEqual(indicator(v("실패")), {
+    text: "🔴 Example · 연결 실패",
+    level: "error",
+  });
 });

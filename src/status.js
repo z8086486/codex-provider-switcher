@@ -79,7 +79,7 @@ function status(conf, record, checkpoint, health) {
   const mismatch =
     relevant && (record.provider !== id || (!!model && record.model !== model));
   const failure = custom && health === "실패";
-  const warning = mismatch || failure;
+  const warning = failure;
   const tag = failure
     ? "연결 실패"
     : issue
@@ -113,7 +113,7 @@ function status(conf, record, checkpoint, health) {
     warning,
     tag,
     details,
-    text: "Codex 설정 · " + name + " · " + tag,
+
     name,
     model,
     custom,
@@ -187,4 +187,19 @@ function probe(p) {
     req.end(body);
   });
 }
-module.exports = { recent, status, probe };
+// A status bar indicates the selected provider, never the identity of a chat.
+function indicator(view, switching = false, reverted = false) {
+  const name = view.name.replaceAll("$", "");
+  if (switching) return { text: "🟡 전환 중" };
+  if (reverted || (view.custom && view.health === "설정 오류"))
+    return {
+      text: "$(warning) " + name + " · 설정 확인 필요",
+      level: "warning",
+    };
+  if (view.custom && view.health === "실패")
+    return { text: "🔴 " + name + " · 연결 실패", level: "error" };
+  if (view.custom && view.health !== "정상")
+    return { text: "🟡 " + name + " · 점검 중" };
+  return { text: "🟢 " + name };
+}
+module.exports = { recent, status, probe, indicator };
