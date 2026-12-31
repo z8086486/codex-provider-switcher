@@ -3,6 +3,27 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const core = require("./core");
 
+// Only this model profile has been tested with a 102,400-token server budget.
+function qwenWindow(p, model, config) {
+  if (p.model !== "qwen4-35b-a3b" || model.slug !== p.model ||
+      model.context_window !== 102400) return { model, config };
+  const instructions = [
+    "For large workbooks, logs and datasets, process the complete source locally in chunks. Do not dump raw ranges into the conversation.",
+    "Print compact counts, checks, exceptions and pointers to relevant rows. A truncated preview is not proof of full coverage.",
+    "When writes are authorized, reuse a task-local intermediate artifact and keep a small progress index with input identity, completed ranges, validation results and the next range. Avoid raw sensitive data in the index. Respect output limits and clean up temporary files when done.",
+    "Before compaction or after a substantial batch, briefly state verified progress and the next unfinished step. After resuming, check the index or prior results first. Re-read only missing, stale or unverified ranges. Never repeat a whole dump merely to recover context.",
+  ].join(" ");
+  return {
+    model: { ...model, truncation_policy: { mode: "tokens", limit: 2048 } },
+    config: [
+      "model_auto_compact_token_limit = 90000",
+      "tool_output_token_limit = 2048",
+      "developer_instructions = " + JSON.stringify(instructions),
+      config,
+    ].join("\n"),
+  };
+}
+
 // A workbench session survives extension-host restarts, unlike a new window.
 // Only the extension host for this window inherits the isolated configuration.
 function windowConfig(root, sessionId, original, db, workspace) {
@@ -47,7 +68,7 @@ function windowConfig(root, sessionId, original, db, workspace) {
       const write = (dest, data) =>
         fs.writeFileSync(dest, data, { mode: 0o600 });
       if (p.certificate) write(cert, p.certificate);
-      write(catalog, JSON.stringify({ models: [model] }));
+
       // Do not copy account secrets, MCP settings or provider credentials.
       const effort = model.default_reasoning_level;
       const supported =
@@ -57,14 +78,9 @@ function windowConfig(root, sessionId, original, db, workspace) {
         model.supported_reasoning_levels?.some(
           (level) => level.effort === effort,
         );
-      const config = core.change("", p, catalog, supported ? effort : "none");
-      // Leave headroom for summary generation in the 100K Qwen4 window.
-      // This is a top-level Codex setting, never part of the provider table.
-      const compact =
-        p.model === "qwen4-35b-a3b"
-          ? "model_auto_compact_token_limit = 65536\n"
-          : "";
-      write(file, compact + config);
+      const profile = qwenWindow(p, model, core.change("", p, catalog, supported ? effort : "none"));
+      write(catalog, JSON.stringify({ models: [profile.model] }));
+      write(file, profile.config);
       write(marker, JSON.stringify(p));
     },
     disable() {
@@ -88,4 +104,4 @@ function claimWindow(state, session, now = Date.now()) {
   const bound = state.get("boundWindow");
   return bound?.session === session ? bound.key : session;
 }
-module.exports = { windowConfig, claimWindow };
+module.exports = { windowConfig, claimWindow, qwenWindow };

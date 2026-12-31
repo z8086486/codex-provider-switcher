@@ -86,7 +86,7 @@ test("window honors an advertised reasoning default without changing the origina
     "none",
   );
 });
-test("early compaction is isolated to Qwen4 and cleared on another switch", (t) => {
+test("Qwen4 100K limits tool history only in the selected window", (t) => {
   const { window, original } = setup(t);
   const baseline =
     'model = "gpt-6.3-astra"\nmodel_auto_compact_token_limit = 220000\n';
@@ -98,6 +98,7 @@ test("early compaction is isolated to Qwen4 and cleared on another switch", (t) 
   const before = fs.readFileSync(sibling.file);
   target.enable(qwen, {
     slug: qwen.model,
+    context_window: 102400,
     default_reasoning_level: "high",
     supported_reasoning_levels: [{ effort: "high" }],
   });
@@ -105,7 +106,12 @@ test("early compaction is isolated to Qwen4 and cleared on another switch", (t) 
   window("selected").load(env);
   const read = () =>
     parse(fs.readFileSync(path.join(env.CODEX_HOME, "config.toml"), "utf8"));
-  assert.equal(read().model_auto_compact_token_limit, 65536);
+  assert.equal(read().model_auto_compact_token_limit, 90000);
+  assert.equal(read().tool_output_token_limit, 2048);
+  assert.match(read().developer_instructions, /completed ranges/);
+  const model = JSON.parse(fs.readFileSync(read().model_catalog_json)).models[0];
+  assert.equal(model.truncation_policy.limit, 2048);
+  assert.equal(model.context_window, 102400);
   assert.equal(read().model_reasoning_effort, "high");
   assert.equal(read().model_context_window, undefined);
   assert.deepEqual(fs.readFileSync(sibling.file), before);
@@ -115,4 +121,15 @@ test("early compaction is isolated to Qwen4 and cleared on another switch", (t) 
   assert.equal(fs.readFileSync(original, "utf8"), baseline);
   target.enable({ ...p, name: "Qwen4" }, { slug: p.model });
   assert.equal(read().model_auto_compact_token_limit, undefined);
+});
+
+test("do not apply 100K profile to a smaller server", (t) => {
+  const { window } = setup(t);
+  const w = window("smaller");
+  const q = { ...p, model: "qwen4-35b-a3b" };
+  w.enable(q, {slug:q.model, context_window:32768});
+  const c = parse(fs.readFileSync(w.file, "utf8"));
+  assert.equal(c.model_auto_compact_token_limit, undefined);
+  assert.equal(c.tool_output_token_limit, undefined);
+  assert.equal(c.developer_instructions, undefined);
 });
