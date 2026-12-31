@@ -86,3 +86,33 @@ test("window honors an advertised reasoning default without changing the origina
     "none",
   );
 });
+test("early compaction is isolated to Qwen4 and cleared on another switch", (t) => {
+  const { window, original } = setup(t);
+  const baseline =
+    'model = "gpt-6.3-astra"\nmodel_auto_compact_token_limit = 220000\n';
+  fs.writeFileSync(original, baseline);
+  const target = window("selected"),
+    sibling = window("other");
+  const qwen = { ...p, model: "qwen4-35b-a3b" };
+  sibling.enable(p, { slug: p.model });
+  const before = fs.readFileSync(sibling.file);
+  target.enable(qwen, {
+    slug: qwen.model,
+    default_reasoning_level: "high",
+    supported_reasoning_levels: [{ effort: "high" }],
+  });
+  const env = {};
+  window("selected").load(env);
+  const read = () =>
+    parse(fs.readFileSync(path.join(env.CODEX_HOME, "config.toml"), "utf8"));
+  assert.equal(read().model_auto_compact_token_limit, 65536);
+  assert.equal(read().model_reasoning_effort, "high");
+  assert.equal(read().model_context_window, undefined);
+  assert.deepEqual(fs.readFileSync(sibling.file), before);
+  assert.equal(window("new").load({}), null);
+  target.disable();
+  assert.equal(target.load({}), null);
+  assert.equal(fs.readFileSync(original, "utf8"), baseline);
+  target.enable({ ...p, name: "Qwen4" }, { slug: p.model });
+  assert.equal(read().model_auto_compact_token_limit, undefined);
+});

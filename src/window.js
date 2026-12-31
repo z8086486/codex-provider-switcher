@@ -57,7 +57,14 @@ function windowConfig(root, sessionId, original, db, workspace) {
         model.supported_reasoning_levels?.some(
           (level) => level.effort === effort,
         );
-      write(file, core.change("", p, catalog, supported ? effort : "none"));
+      const config = core.change("", p, catalog, supported ? effort : "none");
+      // Leave headroom for summary generation in the 100K Qwen4 window.
+      // This is a top-level Codex setting, never part of the provider table.
+      const compact =
+        p.model === "qwen4-35b-a3b"
+          ? "model_auto_compact_token_limit = 65536\n"
+          : "";
+      write(file, compact + config);
       write(marker, JSON.stringify(p));
     },
     disable() {
